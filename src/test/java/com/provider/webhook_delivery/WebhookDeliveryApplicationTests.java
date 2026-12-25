@@ -1,15 +1,54 @@
 package com.provider.webhook_delivery;
 
-import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@Import(TestcontainersConfiguration.class)
-@SpringBootTest
-class WebhookDeliveryApplicationTests {
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+class WebhookDeliveryApplicationTests extends IntegrationTestBase {
+
+	@Autowired
+	JdbcTemplate jdbc;
 
 	@Test
 	void contextLoads() {
 	}
 
+	@Test
+	void flywayCreatedTheCoreTables() {
+		List<String> tables = jdbc.queryForList(
+				"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+				String.class);
+
+		assertThat(tables).contains(
+				"tenants", "webhook_endpoints", "endpoint_event_types",
+				"events", "deliveries", "outbox");
+	}
+
+	@Test
+	void databaseRejectsDuplicateDeliveryForSameEventAndEndpoint() {
+		UUID tenantId = jdbc.queryForObject(
+				"INSERT INTO tenants (name) VALUES ('acme') RETURNING id", UUID.class);
+		UUID endpointId = jdbc.queryForObject(
+				"INSERT INTO webhook_endpoints (tenant_id, url, secret) "
+						+ "VALUES (?, 'https://example.com/hook', 's3cret') RETURNING id",
+				UUID.class, tenantId);
+		UUID eventId = jdbc.queryForObject(
+				"INSERT INTO events (tenant_id, type, payload) "
+						+ "VALUES (?, 'invoice.paid', '{}'::jsonb) RETURNING id",
+				UUID.class, tenantId);
+
+		String insertDelivery =
+				"INSERT INTO deliveries (tenant_id, event_id, endpoint_id) VALUES (?, ?, ?)";
+		jdbc.update(insertDelivery, tenantId, eventId, endpointId);
+
+		assertThatThrownBy(() -> jdbc.update(insertDelivery, tenantId, eventId, endpointId))
+				.isInstanceOf(DuplicateKeyException.class);
+	}
 }
