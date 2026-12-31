@@ -28,7 +28,7 @@ class WebhookDeliveryApplicationTests extends IntegrationTestBase {
 
 		assertThat(tables).contains(
 				"tenants", "webhook_endpoints", "endpoint_event_types",
-				"events", "deliveries", "outbox");
+				"events", "deliveries", "outbox","api_keys");
 	}
 
 	@Test
@@ -51,4 +51,30 @@ class WebhookDeliveryApplicationTests extends IntegrationTestBase {
 		assertThatThrownBy(() -> jdbc.update(insertDelivery, tenantId, eventId, endpointId))
 				.isInstanceOf(DuplicateKeyException.class);
 	}
+
+	@Test
+	void idempotencyKeysAreUniquePerTenantAndOptional() {
+		UUID tenantA = jdbc.queryForObject(
+				"INSERT INTO tenants (name) VALUES ('globex') RETURNING id", UUID.class);
+		UUID tenantB = jdbc.queryForObject(
+				"INSERT INTO tenants (name) VALUES ('initech') RETURNING id", UUID.class);
+
+		String withoutKey =
+				"INSERT INTO events (tenant_id, type, payload) VALUES (?, 'invoice.paid', '{}'::jsonb)";
+		String withKey = "INSERT INTO events (tenant_id, type, payload, idempotency_key) "
+				+ "VALUES (?, 'invoice.paid', '{}'::jsonb, ?)";
+
+		// Events without a key never collide with each other.
+		jdbc.update(withoutKey, tenantA);
+		jdbc.update(withoutKey, tenantA);
+
+		// The same key twice for one tenant is rejected by the database.
+		jdbc.update(withKey, tenantA, "key-1");
+		assertThatThrownBy(() -> jdbc.update(withKey, tenantA, "key-1"))
+				.isInstanceOf(DuplicateKeyException.class);
+
+		// Another tenant may use the same key string.
+		jdbc.update(withKey, tenantB, "key-1");
+	}
+
 }
